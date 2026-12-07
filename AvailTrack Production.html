@@ -1,0 +1,2061 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AvailTrack — Team Availability & Leave Management</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              100: '#e0e7ff',
+              200: '#c7d2fe',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+              900: '#312e81',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      overflow-x: hidden;
+    }
+    /* Custom scrollbar for horizontal tables/grids */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.22s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900">
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="fixed top-4 right-4 left-4 sm:left-auto sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Modal Backdrop Container -->
+  <div id="modal-root" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"></div>
+
+  <!-- Main Application Mount Point -->
+  <div id="app" class="flex-1 flex flex-col w-full"></div>
+
+  <script>
+    /**
+     * AvailTrack Production Edition
+     * Single-file, zero-demo-data production leave and team availability management web app.
+     * Persists cleanly in localStorage with full JSON Export/Import backup capabilities.
+     */
+
+    // =========================================================================
+    // STORAGE KEYS & INITIAL STATE
+    // =========================================================================
+    const STORAGE_KEYS = {
+      USERS: 'availtrack_prod_users_v1',
+      LEAVES: 'availtrack_prod_leaves_v1',
+      NOTIFICATIONS: 'availtrack_prod_notifications_v1',
+      SETTINGS: 'availtrack_prod_settings_v1',
+      SESSION: 'availtrack_prod_session_v1',
+    };
+
+    const LEAVE_TYPES = {
+      PLANNED: {
+        id: 'PLANNED',
+        label: 'Planned Leave',
+        short: 'Planned',
+        badgeBg: 'bg-rose-100 text-rose-700 border-rose-200',
+        dot: 'bg-rose-500',
+        icon: 'palmtree',
+        isOutOfOffice: true,
+      },
+      SICK: {
+        id: 'SICK',
+        label: 'Sick Leave',
+        short: 'Sick',
+        badgeBg: 'bg-amber-100 text-amber-800 border-amber-200',
+        dot: 'bg-amber-500',
+        icon: 'thermometer',
+        isOutOfOffice: true,
+      },
+      CASUAL: {
+        id: 'CASUAL',
+        label: 'Casual Leave',
+        short: 'Casual',
+        badgeBg: 'bg-purple-100 text-purple-700 border-purple-200',
+        dot: 'bg-purple-500',
+        icon: 'coffee',
+        isOutOfOffice: true,
+      },
+      WFH: {
+        id: 'WFH',
+        label: 'Work From Home',
+        short: 'WFH',
+        badgeBg: 'bg-sky-100 text-sky-700 border-sky-200',
+        dot: 'bg-sky-500',
+        icon: 'home',
+        isOutOfOffice: false,
+      }
+    };
+
+    const DEFAULT_SETTINGS = {
+      orgName: 'AvailTrack Workspace',
+      autoApproveLeaves: false,
+      autoApproveWfh: true,
+    };
+
+    // Application Runtime State
+    const state = {
+      users: [],
+      leaves: [],
+      notifications: [],
+      settings: { ...DEFAULT_SETTINGS },
+      currentUserId: null,
+      activeTab: 'dashboard', // 'dashboard' | 'calendar' | 'weekly' | 'team' | 'profile' | 'settings'
+      leaveFilter: 'ALL', // 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'
+      calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+      weeklyStartDate: getStartOfWeek(new Date()),
+      selectedDateDetail: toISODate(new Date()),
+      notifDrawerOpen: false,
+    };
+
+    // =========================================================================
+    // UTILITY FUNCTIONS
+    // =========================================================================
+    function generateId(prefix = 'id') {
+      return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
+    }
+
+    function toISODate(dateObj) {
+      const y = dateObj.getFullYear();
+      const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+      const d = String(dateObj.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function parseISODate(isoStr) {
+      const [y, m, d] = isoStr.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+
+    function formatDisplayDate(isoStr) {
+      if (!isoStr) return '';
+      const dt = parseISODate(isoStr);
+      return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    function formatShortDate(isoStr) {
+      if (!isoStr) return '';
+      const dt = parseISODate(isoStr);
+      return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    function getStartOfWeek(dateObj) {
+      const d = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+      const day = d.getDay(); // 0 = Sun, 1 = Mon
+      const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Monday start
+      return new Date(d.setDate(diff));
+    }
+
+    function addDays(dateObj, days) {
+      const copy = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+      copy.setDate(copy.getDate() + days);
+      return copy;
+    }
+
+    function calculateBusinessOrTotalDays(startISO, endISO, durationType) {
+      const start = parseISODate(startISO);
+      const end = parseISODate(endISO);
+      if (end < start) return 0;
+      const diffTime = Math.abs(end - start);
+      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1;
+      if (diffDays === 1 && (durationType === 'HALF_AM' || durationType === 'HALF_PM')) {
+        return 0.5;
+      }
+      return diffDays;
+    }
+
+    function isDateInRange(targetISO, startISO, endISO) {
+      return targetISO >= startISO && targetISO <= endISO;
+    }
+
+    function escapeHTML(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function getInitials(name) {
+      if (!name) return '?';
+      const parts = name.trim().split(/\s+/);
+      if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    }
+
+    function getAvatarColor(seedStr) {
+      const colors = [
+        'bg-indigo-600 text-white',
+        'bg-emerald-600 text-white',
+        'bg-sky-600 text-white',
+        'bg-amber-600 text-white',
+        'bg-rose-600 text-white',
+        'bg-violet-600 text-white',
+        'bg-teal-600 text-white',
+      ];
+      let hash = 0;
+      for (let i = 0; i < (seedStr || '').length; i++) {
+        hash = seedStr.charCodeAt(i) + ((hash << 5) - hash);
+      }
+      return colors[Math.abs(hash) % colors.length];
+    }
+
+    // =========================================================================
+    // STORAGE PERSISTENCE LAYER
+    // =========================================================================
+    function loadFromStorage() {
+      try {
+        const rawUsers = localStorage.getItem(STORAGE_KEYS.USERS);
+        const rawLeaves = localStorage.getItem(STORAGE_KEYS.LEAVES);
+        const rawNotifs = localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
+        const rawSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+        const rawSession = localStorage.getItem(STORAGE_KEYS.SESSION);
+
+        state.users = rawUsers ? JSON.parse(rawUsers) : [];
+        state.leaves = rawLeaves ? JSON.parse(rawLeaves) : [];
+        state.notifications = rawNotifs ? JSON.parse(rawNotifs) : [];
+        state.settings = rawSettings ? { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings) } : { ...DEFAULT_SETTINGS };
+        state.currentUserId = rawSession || null;
+
+        // Validate current session still exists in users
+        if (state.currentUserId && !state.users.some(u => u.id === state.currentUserId)) {
+          state.currentUserId = null;
+          localStorage.removeItem(STORAGE_KEYS.SESSION);
+        }
+      } catch (err) {
+        console.error('Error loading AvailTrack data from localStorage:', err);
+        state.users = [];
+        state.leaves = [];
+        state.notifications = [];
+        state.settings = { ...DEFAULT_SETTINGS };
+        state.currentUserId = null;
+      }
+    }
+
+    function saveUsers() {
+      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(state.users));
+    }
+
+    function saveLeaves() {
+      localStorage.setItem(STORAGE_KEYS.LEAVES, JSON.stringify(state.leaves));
+    }
+
+    function saveNotifications() {
+      localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(state.notifications));
+    }
+
+    function saveSettings() {
+      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
+    }
+
+    function saveSession(userId) {
+      state.currentUserId = userId;
+      if (userId) {
+        localStorage.setItem(STORAGE_KEYS.SESSION, userId);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.SESSION);
+      }
+    }
+
+    function getCurrentUser() {
+      return state.users.find(u => u.id === state.currentUserId) || null;
+    }
+
+    function isCurrentUserAdmin() {
+      const user = getCurrentUser();
+      return user && user.accountRole === 'ADMIN';
+    }
+
+    // =========================================================================
+    // TOAST FEEDBACK SYSTEM (NO ALERT/CONFIRM)
+    // =========================================================================
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+
+      const styles = {
+        success: 'bg-slate-900 text-white border-slate-800',
+        error: 'bg-rose-600 text-white border-rose-700',
+        info: 'bg-indigo-600 text-white border-indigo-700',
+      };
+      const iconName = type === 'error' ? 'alert-circle' : type === 'info' ? 'info' : 'check-circle-2';
+
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium animate-fade-in ${styles[type] || styles.success}`;
+      toast.innerHTML = `
+        <i data-lucide="${iconName}" class="w-4 h-4 shrink-0"></i>
+        <span class="flex-1 leading-snug">${escapeHTML(message)}</span>
+      `;
+      container.appendChild(toast);
+      if (window.lucide) lucide.createIcons();
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-4px)';
+        toast.style.transition = 'all 0.2s ease';
+        setTimeout(() => toast.remove(), 220);
+      }, 3400);
+    }
+
+    // =========================================================================
+    // NOTIFICATION ENGINE
+    // =========================================================================
+    function pushNotification({ recipientIds, actorId, title, message, type = 'LEAVE_UPDATE', leaveId = null }) {
+      const now = new Date().toISOString();
+      recipientIds.forEach(recipientId => {
+        if (!recipientId) return;
+        state.notifications.unshift({
+          id: generateId('notif'),
+          recipientId,
+          actorId,
+          title,
+          message,
+          type,
+          leaveId,
+          read: false,
+          createdAt: now,
+        });
+      });
+      // Keep latest 150 notifications
+      if (state.notifications.length > 150) {
+        state.notifications = state.notifications.slice(0, 150);
+      }
+      saveNotifications();
+    }
+
+    function getMyNotifications() {
+      const user = getCurrentUser();
+      if (!user) return [];
+      return state.notifications.filter(n => n.recipientId === user.id);
+    }
+
+    function markAllNotificationsRead() {
+      const user = getCurrentUser();
+      if (!user) return;
+      state.notifications.forEach(n => {
+        if (n.recipientId === user.id) n.read = true;
+      });
+      saveNotifications();
+      render();
+    }
+
+    // =========================================================================
+    // AUTH & ONBOARDING HANDLERS
+    // =========================================================================
+    function handleFirstTimeAdminSetup(event) {
+      event.preventDefault();
+      const form = event.target;
+      const orgName = form.orgName.value.trim() || 'AvailTrack Workspace';
+      const name = form.name.value.trim();
+      const username = form.username.value.trim().toLowerCase();
+      const jobTitle = form.jobTitle.value.trim();
+      const department = form.department.value.trim();
+      const password = form.password.value;
+      const confirmPassword = form.confirmPassword.value;
+
+      if (!name || !username || !jobTitle || !department || !password) {
+        showToast('Please complete all required fields.', 'error');
+        return;
+      }
+      if (password.length < 6) {
+        showToast('Password must be at least 6 characters.', 'error');
+        return;
+      }
+      if (password !== confirmPassword) {
+        showToast('Passwords do not match.', 'error');
+        return;
+      }
+
+      const primaryAdmin = {
+        id: generateId('usr'),
+        name,
+        username,
+        jobTitle,
+        department,
+        password,
+        accountRole: 'ADMIN',
+        createdAt: new Date().toISOString(),
+      };
+
+      state.settings.orgName = orgName;
+      state.users = [primaryAdmin];
+      saveSettings();
+      saveUsers();
+      saveSession(primaryAdmin.id);
+      state.activeTab = 'dashboard';
+
+      showToast(`Welcome, ${primaryAdmin.name}! Primary Admin workspace created.`);
+      render();
+    }
+
+    function handleLogin(event) {
+      event.preventDefault();
+      const form = event.target;
+      const identifier = form.username.value.trim().toLowerCase();
+      const password = form.password.value;
+
+      const user = state.users.find(
+        u => u.username.toLowerCase() === identifier && u.password === password
+      );
+
+      if (!user) {
+        showToast('Invalid email/username or password.', 'error');
+        return;
+      }
+
+      saveSession(user.id);
+      state.activeTab = 'dashboard';
+      showToast(`Signed in as ${user.name}`);
+      render();
+    }
+
+    function handleLogout() {
+      saveSession(null);
+      state.notifDrawerOpen = false;
+      closeModal();
+      showToast('Signed out successfully.', 'info');
+      render();
+    }
+
+    // =========================================================================
+    // LEAVE & AVAILABILITY ACTIONS
+    // =========================================================================
+    function openLeaveModal(defaultType = 'PLANNED') {
+      const todayISO = toISODate(new Date());
+      const user = getCurrentUser();
+      if (!user) return;
+
+      const isAdmin = user.accountRole === 'ADMIN';
+
+      openModal(`
+        <div class="p-5 sm:p-6">
+          <div class="flex items-center justify-between pb-4 border-b border-slate-100">
+            <div>
+              <h3 class="text-lg font-bold text-slate-900">Request Leave / WFH</h3>
+              <p class="text-xs text-slate-500 mt-0.5">Submitting as <span class="font-semibold text-slate-700">${escapeHTML(user.name)}</span> (${isAdmin ? 'Admin' : 'Employee'})</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100">
+              <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+          </div>
+
+          <form onsubmit="submitLeaveRequest(event)" class="mt-4 space-y-4">
+            <div>
+              <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Availability Type</label>
+              <div class="grid grid-cols-2 gap-2">
+                ${Object.values(LEAVE_TYPES).map(lt => `
+                  <label class="cursor-pointer">
+                    <input type="radio" name="leaveType" value="${lt.id}" ${lt.id === defaultType ? 'checked' : ''} class="peer sr-only" />
+                    <div class="p-3 rounded-xl border border-slate-200 peer-checked:border-indigo-600 peer-checked:bg-indigo-50/70 transition flex items-center gap-2.5">
+                      <span class="w-2.5 h-2.5 rounded-full ${lt.dot}"></span>
+                      <span class="text-sm font-medium text-slate-800">${lt.label}</span>
+                    </div>
+                  </label>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Start Date</label>
+                <input type="date" name="startDate" value="${todayISO}" required onchange="syncEndDateMin(this)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">End Date</label>
+                <input type="date" id="modal-end-date" name="endDate" value="${todayISO}" min="${todayISO}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Duration Option</label>
+              <select name="durationType" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="FULL">Full Day(s)</option>
+                <option value="HALF_AM">Half Day — First Half (Morning)</option>
+                <option value="HALF_PM">Half Day — Second Half (Afternoon)</option>
+              </select>
+              <p class="text-[11px] text-slate-400 mt-1">Half-day applies when start and end date are the same day.</p>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Reason / Notes</label>
+              <textarea name="reason" rows="2" required placeholder="Brief context for your team (e.g., Doctor appointment, Remote deep work, Family trip)..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+            </div>
+
+            ${isAdmin ? `
+              <label class="flex items-center gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 cursor-pointer">
+                <input type="checkbox" name="publishImmediately" checked class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500" />
+                <span class="text-xs font-medium text-indigo-950">Approve & publish immediately to team availability board</span>
+              </label>
+            ` : ''}
+
+            <div class="pt-2 flex items-center justify-end gap-2.5">
+              <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs">Submit Request</button>
+            </div>
+          </form>
+        </div>
+      `);
+    }
+
+    function syncEndDateMin(startInput) {
+      const endInput = document.getElementById('modal-end-date');
+      if (endInput) {
+        endInput.min = startInput.value;
+        if (endInput.value < startInput.value) {
+          endInput.value = startInput.value;
+        }
+      }
+    }
+
+    function submitLeaveRequest(event) {
+      event.preventDefault();
+      const user = getCurrentUser();
+      if (!user) return;
+
+      const form = event.target;
+      const type = form.leaveType.value;
+      const startDate = form.startDate.value;
+      const endDate = form.endDate.value;
+      const durationType = form.durationType.value;
+      const reason = form.reason.value.trim();
+
+      if (endDate < startDate) {
+        showToast('End date cannot be before start date.', 'error');
+        return;
+      }
+
+      const daysCount = calculateBusinessOrTotalDays(startDate, endDate, durationType);
+      const isAdmin = user.accountRole === 'ADMIN';
+      const publishImmediately = isAdmin && form.publishImmediately && form.publishImmediately.checked;
+
+      // Determine status based on Admin choice or Workspace Auto-Approve settings
+      let status = 'PENDING';
+      if (publishImmediately) {
+        status = 'APPROVED';
+      } else if (type === 'WFH' && state.settings.autoApproveWfh) {
+        status = 'APPROVED';
+      } else if (type !== 'WFH' && state.settings.autoApproveLeaves) {
+        status = 'APPROVED';
+      }
+
+      const leaveRecord = {
+        id: generateId('lv'),
+        userId: user.id,
+        type,
+        startDate,
+        endDate,
+        durationType: startDate === endDate ? durationType : 'FULL',
+        daysCount,
+        reason,
+        status,
+        reviewedBy: status === 'APPROVED' ? user.id : null,
+        createdAt: new Date().toISOString(),
+      };
+
+      state.leaves.unshift(leaveRecord);
+      saveLeaves();
+
+      const typeLabel = LEAVE_TYPES[type]?.label || type;
+      const dateSummary = startDate === endDate ? formatShortDate(startDate) : `${formatShortDate(startDate)} – ${formatShortDate(endDate)}`;
+
+      if (status === 'APPROVED') {
+        // Notify teammates so everyone sees the availability update
+        const teammateIds = state.users.filter(u => u.id !== user.id).map(u => u.id);
+        pushNotification({
+          recipientIds: teammateIds,
+          actorId: user.id,
+          title: `${user.name} — ${typeLabel}`,
+          message: `${user.name} scheduled ${typeLabel} (${dateSummary}).`,
+          type: 'AVAILABILITY_BROADCAST',
+          leaveId: leaveRecord.id,
+        });
+        showToast(`${typeLabel} published to team availability!`);
+      } else {
+        // Notify all admins for approval
+        const adminIds = state.users.filter(u => u.accountRole === 'ADMIN' && u.id !== user.id).map(u => u.id);
+        // If current user is the only admin and chose pending, still keep in pending queue
+        pushNotification({
+          recipientIds: adminIds,
+          actorId: user.id,
+          title: `New ${typeLabel} Request`,
+          message: `${user.name} requested ${typeLabel} for ${dateSummary}.`,
+          type: 'LEAVE_REQUEST',
+          leaveId: leaveRecord.id,
+        });
+        showToast(`${typeLabel} submitted for admin review.`);
+      }
+
+      closeModal();
+      render();
+    }
+
+    function updateLeaveStatus(leaveId, newStatus) {
+      if (!isCurrentUserAdmin()) {
+        showToast('Only Admins can approve or reject requests.', 'error');
+        return;
+      }
+      const admin = getCurrentUser();
+      const leave = state.leaves.find(l => l.id === leaveId);
+      if (!leave) return;
+
+      leave.status = newStatus;
+      leave.reviewedBy = admin.id;
+      leave.reviewedAt = new Date().toISOString();
+      saveLeaves();
+
+      const requester = state.users.find(u => u.id === leave.userId);
+      const typeLabel = LEAVE_TYPES[leave.type]?.label || leave.type;
+      const dateSummary = leave.startDate === leave.endDate
+        ? formatShortDate(leave.startDate)
+        : `${formatShortDate(leave.startDate)} – ${formatShortDate(leave.endDate)}`;
+
+      if (requester && requester.id !== admin.id) {
+        pushNotification({
+          recipientIds: [requester.id],
+          actorId: admin.id,
+          title: `${typeLabel} ${newStatus === 'APPROVED' ? 'Approved' : 'Declined'}`,
+          message: `${admin.name} ${newStatus === 'APPROVED' ? 'approved' : 'declined'} your ${typeLabel} (${dateSummary}).`,
+          type: 'LEAVE_STATUS',
+          leaveId: leave.id,
+        });
+      }
+
+      if (newStatus === 'APPROVED' && requester) {
+        const otherUsers = state.users
+          .filter(u => u.id !== requester.id && u.id !== admin.id)
+          .map(u => u.id);
+        pushNotification({
+          recipientIds: otherUsers,
+          actorId: requester.id,
+          title: `${requester.name} — ${typeLabel}`,
+          message: `${requester.name} will be on ${typeLabel} (${dateSummary}).`,
+          type: 'AVAILABILITY_BROADCAST',
+          leaveId: leave.id,
+        });
+      }
+
+      showToast(`Request marked as ${newStatus.toLowerCase()}.`, newStatus === 'APPROVED' ? 'success' : 'info');
+      render();
+    }
+
+    function cancelOwnLeave(leaveId) {
+      const user = getCurrentUser();
+      const idx = state.leaves.findIndex(l => l.id === leaveId);
+      if (idx === -1) return;
+      const leave = state.leaves[idx];
+
+      if (leave.userId !== user.id && !isCurrentUserAdmin()) {
+        showToast('You do not have permission to remove this entry.', 'error');
+        return;
+      }
+
+      state.leaves.splice(idx, 1);
+      saveLeaves();
+      showToast('Leave/WFH entry removed.', 'info');
+      render();
+    }
+
+    // =========================================================================
+    // ADMIN TEAM MANAGEMENT (CREATE ADMIN/EMPLOYEE, EDIT ANY USER, DELETE)
+    // =========================================================================
+    function openUserFormModal(targetUserId = null) {
+      if (!isCurrentUserAdmin()) {
+        showToast('Admin privileges required.', 'error');
+        return;
+      }
+
+      const editingUser = targetUserId ? state.users.find(u => u.id === targetUserId) : null;
+      const isEditingSelf = editingUser && editingUser.id === state.currentUserId;
+
+      openModal(`
+        <div class="p-5 sm:p-6">
+          <div class="flex items-center justify-between pb-4 border-b border-slate-100">
+            <div>
+              <h3 class="text-lg font-bold text-slate-900">${editingUser ? 'Edit Team Member' : 'Create New Account'}</h3>
+              <p class="text-xs text-slate-500 mt-0.5">${editingUser ? 'Update profile credentials, title, or system role' : 'Create an Admin or Employee account for your workspace'}</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100">
+              <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+          </div>
+
+          <form onsubmit="saveUserAccount(event, '${editingUser ? editingUser.id : ''}')" class="mt-4 space-y-4">
+            <div>
+              <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Account Permission Role</label>
+              <div class="grid grid-cols-2 gap-2.5">
+                <label class="cursor-pointer">
+                  <input type="radio" name="accountRole" value="EMPLOYEE" ${!editingUser || editingUser.accountRole === 'EMPLOYEE' ? 'checked' : ''} ${isEditingSelf ? 'disabled' : ''} class="peer sr-only" />
+                  <div class="p-3 rounded-xl border border-slate-200 peer-checked:border-indigo-600 peer-checked:bg-indigo-50/70 transition">
+                    <div class="flex items-center gap-2 font-semibold text-sm text-slate-900">
+                      <i data-lucide="user" class="w-4 h-4 text-slate-600"></i>
+                      <span>Employee</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 mt-1">Can view availability & submit leave/WFH.</p>
+                  </div>
+                </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="accountRole" value="ADMIN" ${editingUser && editingUser.accountRole === 'ADMIN' ? 'checked' : ''} class="peer sr-only" />
+                  <div class="p-3 rounded-xl border border-slate-200 peer-checked:border-indigo-600 peer-checked:bg-indigo-50/70 transition">
+                    <div class="flex items-center gap-2 font-semibold text-sm text-slate-900">
+                      <i data-lucide="shield-check" class="w-4 h-4 text-indigo-600"></i>
+                      <span>Admin</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 mt-1">Full user management, approvals & backups.</p>
+                  </div>
+                </label>
+              </div>
+              ${isEditingSelf ? `<input type="hidden" name="accountRole" value="ADMIN" /><p class="text-[11px] text-amber-600 mt-1">You cannot demote your own active Admin account.</p>` : ''}
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <input type="text" name="name" required value="${editingUser ? escapeHTML(editingUser.name) : ''}" placeholder="e.g., Priya Sharma" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Email or Username</label>
+                <input type="text" name="username" required value="${editingUser ? escapeHTML(editingUser.username) : ''}" placeholder="e.g., priya@company.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Job Role / Title</label>
+                <input type="text" name="jobTitle" required value="${editingUser ? escapeHTML(editingUser.jobTitle) : ''}" placeholder="e.g., Product Designer" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Department</label>
+                <input type="text" name="department" required value="${editingUser ? escapeHTML(editingUser.department) : ''}" placeholder="e.g., Design" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">${editingUser ? 'Password (leave unchanged or enter new)' : 'Account Password'}</label>
+              <input type="text" name="password" ${editingUser ? '' : 'required'} value="${editingUser ? escapeHTML(editingUser.password) : ''}" placeholder="Minimum 6 characters" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+
+            <div class="pt-2 flex items-center justify-end gap-2.5">
+              <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs">${editingUser ? 'Save Changes' : 'Create Account'}</button>
+            </div>
+          </form>
+        </div>
+      `);
+    }
+
+    function saveUserAccount(event, editingUserId) {
+      event.preventDefault();
+      if (!isCurrentUserAdmin()) return;
+
+      const form = event.target;
+      const name = form.name.value.trim();
+      const username = form.username.value.trim().toLowerCase();
+      const jobTitle = form.jobTitle.value.trim();
+      const department = form.department.value.trim();
+      const password = form.password.value;
+      const accountRole = form.accountRole.value === 'ADMIN' ? 'ADMIN' : 'EMPLOYEE';
+
+      if (!name || !username || !jobTitle || !department) {
+        showToast('Please fill in all profile fields.', 'error');
+        return;
+      }
+      if (password.length < 6) {
+        showToast('Password must be at least 6 characters.', 'error');
+        return;
+      }
+
+      const duplicate = state.users.find(
+        u => u.username.toLowerCase() === username && u.id !== editingUserId
+      );
+      if (duplicate) {
+        showToast('Another account already uses this email/username.', 'error');
+        return;
+      }
+
+      if (editingUserId) {
+        const user = state.users.find(u => u.id === editingUserId);
+        if (!user) return;
+        user.name = name;
+        user.username = username;
+        user.jobTitle = jobTitle;
+        user.department = department;
+        user.password = password;
+        if (user.id !== state.currentUserId) {
+          user.accountRole = accountRole;
+        }
+        saveUsers();
+        showToast(`Updated account for ${user.name}.`);
+      } else {
+        const newUser = {
+          id: generateId('usr'),
+          name,
+          username,
+          jobTitle,
+          department,
+          password,
+          accountRole,
+          createdAt: new Date().toISOString(),
+        };
+        state.users.push(newUser);
+        saveUsers();
+        showToast(`Created ${accountRole === 'ADMIN' ? 'Admin' : 'Employee'} account for ${newUser.name}.`);
+      }
+
+      closeModal();
+      render();
+    }
+
+    function confirmDeleteUser(targetUserId) {
+      if (!isCurrentUserAdmin()) return;
+      if (targetUserId === state.currentUserId) {
+        showToast('You cannot delete your own logged-in account.', 'error');
+        return;
+      }
+      const user = state.users.find(u => u.id === targetUserId);
+      if (!user) return;
+
+      openModal(`
+        <div class="p-6">
+          <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
+            <i data-lucide="user-x" class="w-6 h-6"></i>
+          </div>
+          <h3 class="text-lg font-bold text-slate-900">Remove Team Member?</h3>
+          <p class="text-sm text-slate-600 mt-1.5 leading-relaxed">
+            Are you sure you want to delete <span class="font-semibold text-slate-900">${escapeHTML(user.name)}</span> (${escapeHTML(user.username)})? Their associated leave history will also be removed.
+          </p>
+          <div class="mt-6 flex items-center justify-end gap-2.5">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
+            <button type="button" onclick="executeDeleteUser('${user.id}')" class="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700">Delete Account</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function executeDeleteUser(targetUserId) {
+      if (!isCurrentUserAdmin() || targetUserId === state.currentUserId) return;
+      const target = state.users.find(u => u.id === targetUserId);
+      state.users = state.users.filter(u => u.id !== targetUserId);
+      state.leaves = state.leaves.filter(l => l.userId !== targetUserId);
+      state.notifications = state.notifications.filter(n => n.recipientId !== targetUserId);
+      saveUsers();
+      saveLeaves();
+      saveNotifications();
+      closeModal();
+      showToast(`Removed ${target ? target.name : 'user'} from workspace.`, 'info');
+      render();
+    }
+
+    // =========================================================================
+    // SELF-PROFILE EDITING (ADMIN & EMPLOYEE)
+    // =========================================================================
+    function handleSelfProfileUpdate(event) {
+      event.preventDefault();
+      const user = getCurrentUser();
+      if (!user) return;
+
+      const form = event.target;
+      const name = form.name.value.trim();
+      const username = form.username.value.trim().toLowerCase();
+      const jobTitle = form.jobTitle.value.trim();
+      const department = form.department.value.trim();
+      const newPassword = form.newPassword.value;
+
+      if (!name || !username || !jobTitle || !department) {
+        showToast('All profile fields are required.', 'error');
+        return;
+      }
+
+      const duplicate = state.users.find(
+        u => u.username.toLowerCase() === username && u.id !== user.id
+      );
+      if (duplicate) {
+        showToast('That email/username is already taken.', 'error');
+        return;
+      }
+
+      if (newPassword && newPassword.length < 6) {
+        showToast('New password must be at least 6 characters.', 'error');
+        return;
+      }
+
+      user.name = name;
+      user.username = username;
+      user.jobTitle = jobTitle;
+      user.department = department;
+      if (newPassword) {
+        user.password = newPassword;
+      }
+
+      saveUsers();
+      showToast('Your profile has been updated.');
+      render();
+    }
+
+    // =========================================================================
+    // ADMIN SETTINGS & JSON BACKUP / RESTORE
+    // =========================================================================
+    function handleWorkspaceSettingsSave(event) {
+      event.preventDefault();
+      if (!isCurrentUserAdmin()) return;
+      const form = event.target;
+      state.settings.orgName = form.orgName.value.trim() || 'AvailTrack Workspace';
+      state.settings.autoApproveLeaves = form.autoApproveLeaves.checked;
+      state.settings.autoApproveWfh = form.autoApproveWfh.checked;
+      saveSettings();
+      showToast('Workspace settings saved.');
+      render();
+    }
+
+    function exportBackupJSON() {
+      if (!isCurrentUserAdmin()) return;
+      const payload = {
+        app: 'AvailTrack',
+        version: '1.0-production',
+        exportedAt: new Date().toISOString(),
+        data: {
+          users: state.users,
+          leaves: state.leaves,
+          notifications: state.notifications,
+          settings: state.settings,
+        }
+      };
+
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateTag = toISODate(new Date());
+      a.href = url;
+      a.download = `availtrack-backup-${dateTag}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Backup JSON downloaded.');
+    }
+
+    function handleImportBackupJSON(event) {
+      if (!isCurrentUserAdmin()) return;
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          const data = parsed.data || parsed;
+          if (!Array.isArray(data.users) || data.users.length === 0) {
+            showToast('Invalid backup file: No user accounts found.', 'error');
+            return;
+          }
+          const hasAdmin = data.users.some(u => u.accountRole === 'ADMIN');
+          if (!hasAdmin) {
+            showToast('Invalid backup file: At least one Admin account is required.', 'error');
+            return;
+          }
+
+          state.users = data.users;
+          state.leaves = Array.isArray(data.leaves) ? data.leaves : [];
+          state.notifications = Array.isArray(data.notifications) ? data.notifications : [];
+          state.settings = data.settings ? { ...DEFAULT_SETTINGS, ...data.settings } : { ...DEFAULT_SETTINGS };
+
+          // Keep session if current user ID still exists, otherwise switch to first admin
+          if (!state.users.some(u => u.id === state.currentUserId)) {
+            const firstAdmin = state.users.find(u => u.accountRole === 'ADMIN');
+            saveSession(firstAdmin ? firstAdmin.id : null);
+          }
+
+          saveUsers();
+          saveLeaves();
+          saveNotifications();
+          saveSettings();
+
+          showToast(`Restored ${state.users.length} users and ${state.leaves.length} leave records.`);
+          render();
+        } catch (err) {
+          console.error(err);
+          showToast('Failed to parse backup JSON file.', 'error');
+        }
+      };
+      reader.readAsText(file);
+      event.target.value = '';
+    }
+
+    // =========================================================================
+    // MODAL HELPERS
+    // =========================================================================
+    function openModal(innerHTML) {
+      const root = document.getElementById('modal-root');
+      if (!root) return;
+      root.innerHTML = `
+        <div class="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 animate-fade-in max-h-[92vh] overflow-y-auto">
+          ${innerHTML}
+        </div>
+      `;
+      root.classList.remove('hidden');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function closeModal() {
+      const root = document.getElementById('modal-root');
+      if (!root) return;
+      root.classList.add('hidden');
+      root.innerHTML = '';
+    }
+
+    // Close modal when clicking backdrop
+    document.getElementById('modal-root').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-root') {
+        closeModal();
+      }
+    });
+
+    // =========================================================================
+    // AVAILABILITY QUERY HELPERS
+    // =========================================================================
+    function getApprovedEntriesForDate(isoDate) {
+      return state.leaves.filter(
+        l => l.status === 'APPROVED' && isDateInRange(isoDate, l.startDate, l.endDate)
+      );
+    }
+
+    function getUserStatusOnDate(userId, isoDate) {
+      const entry = state.leaves.find(
+        l => l.userId === userId && l.status === 'APPROVED' && isDateInRange(isoDate, l.startDate, l.endDate)
+      );
+      return entry || null;
+    }
+
+    // =========================================================================
+    // VIEW RENDERERS: ONBOARDING & LOGIN
+    // =========================================================================
+    function renderOnboardingScreen() {
+      return `
+        <div class="min-h-screen flex flex-col justify-center items-center px-4 py-10 bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100">
+          <div class="w-full max-w-md bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-6 sm:p-8 animate-fade-in">
+            <div class="flex items-center gap-3 mb-6">
+              <div class="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-200">
+                <i data-lucide="calendar-check-2" class="w-6 h-6"></i>
+              </div>
+              <div>
+                <span class="inline-block text-[11px] font-bold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-full">Production Setup</span>
+                <h1 class="text-xl font-extrabold text-slate-900 tracking-tight mt-0.5">AvailTrack</h1>
+              </div>
+            </div>
+
+            <h2 class="text-lg font-bold text-slate-900">Create Primary Admin Account</h2>
+            <p class="text-sm text-slate-500 mt-1 leading-relaxed">
+              Initialize your organization workspace. As the primary administrator, you can invite teammates, create additional Admin or Employee accounts, and manage leaves.
+            </p>
+
+            <form onsubmit="handleFirstTimeAdminSetup(event)" class="mt-6 space-y-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Workspace / Company Name</label>
+                <input type="text" name="orgName" required placeholder="e.g., Acme Engineering" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Your Full Name</label>
+                  <input type="text" name="name" required placeholder="Alex Morgan" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Email or Username</label>
+                  <input type="text" name="username" required placeholder="alex@company.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Role / Job Title</label>
+                  <input type="text" name="jobTitle" required placeholder="Engineering Manager" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Department</label>
+                  <input type="text" name="department" required placeholder="Leadership" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                  <input type="password" name="password" required minlength="6" placeholder="Min 6 characters" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Confirm Password</label>
+                  <input type="password" name="confirmPassword" required minlength="6" placeholder="Re-enter password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+              </div>
+
+              <button type="submit" class="w-full mt-2 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-200 transition flex items-center justify-center gap-2">
+                <span>Initialize Workspace & Continue</span>
+                <i data-lucide="arrow-right" class="w-4 h-4"></i>
+              </button>
+            </form>
+          </div>
+          <p class="text-xs text-slate-400 mt-6">Data is stored securely in your browser with JSON backup support.</p>
+        </div>
+      `;
+    }
+
+    function renderLoginScreen() {
+      return `
+        <div class="min-h-screen flex flex-col justify-center items-center px-4 py-10 bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100">
+          <div class="w-full max-w-sm bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-6 sm:p-8 animate-fade-in">
+            <div class="flex flex-col items-center text-center mb-6">
+              <div class="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-200 mb-3">
+                <i data-lucide="calendar-check-2" class="w-6 h-6"></i>
+              </div>
+              <h1 class="text-xl font-extrabold text-slate-900 tracking-tight">${escapeHTML(state.settings.orgName)}</h1>
+              <p class="text-xs text-slate-500 mt-1">Sign in to AvailTrack to view availability & manage leaves</p>
+            </div>
+
+            <form onsubmit="handleLogin(event)" class="space-y-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Email or Username</label>
+                <input type="text" name="username" required autocomplete="username" placeholder="you@company.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                <input type="password" name="password" required autocomplete="current-password" placeholder="Enter your password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+
+              <button type="submit" class="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-200 transition flex items-center justify-center gap-2">
+                <i data-lucide="log-in" class="w-4 h-4"></i>
+                <span>Sign In</span>
+              </button>
+            </form>
+
+            <div class="mt-6 pt-4 border-t border-slate-100 text-center">
+              <p class="text-xs text-slate-400">Need an account? Contact your workspace Administrator.</p>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // MAIN SHELL & NAVIGATION
+    // =========================================================================
+    function switchTab(tab) {
+      state.activeTab = tab;
+      state.notifDrawerOpen = false;
+      render();
+    }
+
+    function toggleNotifDrawer() {
+      state.notifDrawerOpen = !state.notifDrawerOpen;
+      render();
+    }
+
+    function renderMainShell() {
+      const user = getCurrentUser();
+      const isAdmin = user.accountRole === 'ADMIN';
+      const myNotifs = getMyNotifications();
+      const unreadCount = myNotifs.filter(n => !n.read).length;
+      const pendingApprovalsCount = isAdmin ? state.leaves.filter(l => l.status === 'PENDING').length : 0;
+
+      const navItems = [
+        { id: 'dashboard', label: 'Today', icon: 'layout-dashboard', badge: pendingApprovalsCount },
+        { id: 'calendar', label: 'Calendar', icon: 'calendar', badge: 0 },
+        { id: 'weekly', label: 'Team Grid', icon: 'columns-3', badge: 0 },
+        { id: 'team', label: isAdmin ? 'Team & Roles' : 'Directory', icon: 'users', badge: 0 },
+        { id: 'profile', label: 'My Profile', icon: 'user-cog', badge: 0 },
+      ];
+      if (isAdmin) {
+        navItems.push({ id: 'settings', label: 'Settings', icon: 'settings', badge: 0 });
+      }
+
+      return `
+        <!-- Top Sticky Header -->
+        <header class="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
+          <div class="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+            <!-- Brand -->
+            <div class="flex items-center gap-2.5 min-w-0">
+              <button onclick="switchTab('dashboard')" class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <i data-lucide="calendar-check-2" class="w-5 h-5"></i>
+              </button>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-bold text-slate-900 text-sm sm:text-base truncate">${escapeHTML(state.settings.orgName)}</span>
+                  <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${isAdmin ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}">
+                    ${isAdmin ? 'Admin' : 'Employee'}
+                  </span>
+                </div>
+                <p class="text-[11px] text-slate-500 truncate">${escapeHTML(user.name)} · ${escapeHTML(user.jobTitle)}</p>
+              </div>
+            </div>
+
+            <!-- Desktop Navigation -->
+            <nav class="hidden md:flex items-center gap-1">
+              ${navItems.map(item => `
+                <button onclick="switchTab('${item.id}')" class="relative px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${state.activeTab === item.id ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}">
+                  <i data-lucide="${item.icon}" class="w-4 h-4"></i>
+                  <span>${item.label}</span>
+                  ${item.badge > 0 ? `<span class="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-white">${item.badge}</span>` : ''}
+                </button>
+              `).join('')}
+            </nav>
+
+            <!-- Right Controls -->
+            <div class="flex items-center gap-2 shrink-0">
+              <button onclick="openLeaveModal()" class="px-3 sm:px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                <span class="hidden sm:inline">Apply Leave / WFH</span>
+                <span class="sm:hidden">Apply</span>
+              </button>
+
+              <!-- Notification Bell -->
+              <div class="relative">
+                <button onclick="toggleNotifDrawer()" aria-label="Notifications" class="relative p-2.5 rounded-xl text-slate-600 hover:bg-slate-100 border border-slate-200/70 transition">
+                  <i data-lucide="bell" class="w-4 h-4"></i>
+                  ${unreadCount > 0 ? `<span class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">${unreadCount}</span>` : ''}
+                </button>
+                ${state.notifDrawerOpen ? renderNotificationDropdown(myNotifs) : ''}
+              </div>
+
+              <!-- Sign Out Button -->
+              <button onclick="handleLogout()" title="Sign Out" class="p-2.5 rounded-xl text-slate-500 hover:text-rose-600 hover:bg-rose-50 border border-slate-200/70 transition">
+                <i data-lucide="log-out" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <main class="flex-1 max-w-6xl w-full mx-auto px-4 pt-5 pb-24 md:pb-10">
+          ${renderActiveTabContent()}
+        </main>
+
+        <!-- Mobile Bottom Navigation Bar -->
+        <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1 py-1.5 flex items-center justify-around">
+          ${navItems.map(item => `
+            <button onclick="switchTab('${item.id}')" class="relative flex-1 py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition ${state.activeTab === item.id ? 'text-indigo-600 bg-indigo-50/70' : 'text-slate-500'}">
+              <div class="relative">
+                <i data-lucide="${item.icon}" class="w-4 h-4"></i>
+                ${item.badge > 0 ? `<span class="absolute -top-1.5 -right-2 px-1 rounded-full text-[9px] font-bold bg-amber-500 text-white">${item.badge}</span>` : ''}
+              </div>
+              <span class="text-[10px] font-semibold truncate max-w-full">${item.label}</span>
+            </button>
+          `).join('')}
+        </nav>
+      `;
+    }
+
+    function renderNotificationDropdown(myNotifs) {
+      return `
+        <div class="fixed sm:absolute inset-x-3 sm:inset-x-auto sm:right-0 top-16 sm:top-12 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-fade-in">
+          <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-700">Activity & Notifications</span>
+            <div class="flex items-center gap-2">
+              ${myNotifs.some(n => !n.read) ? `<button onclick="markAllNotificationsRead()" class="text-xs font-semibold text-indigo-600 hover:underline">Mark all read</button>` : ''}
+              <button onclick="toggleNotifDrawer()" class="p-1 rounded-lg text-slate-400 hover:text-slate-600">
+                <i data-lucide="x" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+          <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
+            ${myNotifs.length === 0 ? `
+              <div class="p-8 text-center">
+                <i data-lucide="bell-off" class="w-7 h-7 text-slate-300 mx-auto mb-2"></i>
+                <p class="text-xs font-medium text-slate-500">No notifications yet</p>
+                <p class="text-[11px] text-slate-400 mt-0.5">Leave updates and team availability alerts appear here.</p>
+              </div>
+            ` : myNotifs.slice(0, 25).map(n => `
+              <div class="p-3.5 ${n.read ? 'bg-white' : 'bg-indigo-50/40'}">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-xs font-bold text-slate-900">${escapeHTML(n.title)}</p>
+                  ${!n.read ? `<span class="w-2 h-2 rounded-full bg-indigo-600 shrink-0 mt-1"></span>` : ''}
+                </div>
+                <p class="text-xs text-slate-600 mt-0.5 leading-relaxed">${escapeHTML(n.message)}</p>
+                <p class="text-[10px] text-slate-400 mt-1">${new Date(n.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderActiveTabContent() {
+      switch (state.activeTab) {
+        case 'dashboard': return renderDashboardTab();
+        case 'calendar': return renderCalendarTab();
+        case 'weekly': return renderWeeklyGridTab();
+        case 'team': return renderTeamTab();
+        case 'profile': return renderProfileTab();
+        case 'settings': return isCurrentUserAdmin() ? renderSettingsTab() : renderDashboardTab();
+        default: return renderDashboardTab();
+      }
+    }
+
+    // =========================================================================
+    // TAB 1: DASHBOARD (TODAY'S AVAILABILITY + APPROVALS + REQUEST FEED)
+    // =========================================================================
+    function renderDashboardTab() {
+      const todayISO = toISODate(new Date());
+      const todayLabel = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+      const user = getCurrentUser();
+      const isAdmin = isCurrentUserAdmin();
+
+      const approvedToday = getApprovedEntriesForDate(todayISO);
+      const outTodayEntries = approvedToday.filter(l => LEAVE_TYPES[l.type]?.isOutOfOffice);
+      const wfhTodayEntries = approvedToday.filter(l => l.type === 'WFH');
+
+      const outUserIds = new Set(outTodayEntries.map(l => l.userId));
+      const wfhUserIds = new Set(wfhTodayEntries.map(l => l.userId));
+      const inOfficeUsers = state.users.filter(u => !outUserIds.has(u.id) && !wfhUserIds.has(u.id));
+
+      const pendingLeaves = state.leaves.filter(l => l.status === 'PENDING');
+
+      // Filtered leave log
+      const filteredLeaves = state.leaves.filter(l => {
+        if (!isAdmin && l.userId !== user.id && l.status !== 'APPROVED') return false;
+        if (state.leaveFilter === 'ALL') return true;
+        return l.status === state.leaveFilter;
+      });
+
+      return `
+        <div class="space-y-6 animate-fade-in">
+          <!-- Top Summary Banner -->
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <p class="text-xs font-semibold uppercase tracking-wider text-indigo-600">${todayLabel}</p>
+                <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">Team Availability Overview</h2>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="openLeaveModal('WFH')" class="px-3.5 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-semibold flex items-center gap-1.5 transition">
+                  <i data-lucide="home" class="w-3.5 h-3.5"></i>
+                  <span>Log WFH</span>
+                </button>
+                <button onclick="openLeaveModal('PLANNED')" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 transition">
+                  <i data-lucide="calendar-plus" class="w-3.5 h-3.5"></i>
+                  <span>Request Leave</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 4 KPI Cards -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
+              <div class="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/70">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-emerald-800">Available / In</span>
+                  <i data-lucide="user-check" class="w-4 h-4 text-emerald-600"></i>
+                </div>
+                <p class="text-2xl font-extrabold text-emerald-950 mt-2">${inOfficeUsers.length}</p>
+                <p class="text-[11px] text-emerald-700 mt-0.5">of ${state.users.length} team members</p>
+              </div>
+
+              <div class="p-4 rounded-2xl bg-sky-50/70 border border-sky-200/70">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-sky-800">Working From Home</span>
+                  <i data-lucide="home" class="w-4 h-4 text-sky-600"></i>
+                </div>
+                <p class="text-2xl font-extrabold text-sky-950 mt-2">${wfhTodayEntries.length}</p>
+                <p class="text-[11px] text-sky-700 mt-0.5">Remote today</p>
+              </div>
+
+              <div class="p-4 rounded-2xl bg-rose-50/70 border border-rose-200/70">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-rose-800">Out on Leave</span>
+                  <i data-lucide="palmtree" class="w-4 h-4 text-rose-600"></i>
+                </div>
+                <p class="text-2xl font-extrabold text-rose-950 mt-2">${outTodayEntries.length}</p>
+                <p class="text-[11px] text-rose-700 mt-0.5">Planned / Sick / Casual</p>
+              </div>
+
+              <div class="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/70">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-amber-800">Pending Review</span>
+                  <i data-lucide="clock" class="w-4 h-4 text-amber-600"></i>
+                </div>
+                <p class="text-2xl font-extrabold text-amber-950 mt-2">${pendingLeaves.length}</p>
+                <p class="text-[11px] text-amber-700 mt-0.5">Awaiting approval</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Who's Out & WFH Today Columns -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- Out on Leave Today -->
+            <div class="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
+                  <span>Out on Leave Today (${outTodayEntries.length})</span>
+                </h3>
+              </div>
+              ${outTodayEntries.length === 0 ? `
+                <div class="py-6 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200">
+                  <p class="text-xs font-medium text-slate-500">No one is out on leave today.</p>
+                </div>
+              ` : `
+                <div class="space-y-2.5">
+                  ${outTodayEntries.map(entry => renderPresenceCard(entry)).join('')}
+                </div>
+              `}
+            </div>
+
+            <!-- Working From Home Today -->
+            <div class="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-sky-500"></span>
+                  <span>Working From Home Today (${wfhTodayEntries.length})</span>
+                </h3>
+              </div>
+              ${wfhTodayEntries.length === 0 ? `
+                <div class="py-6 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200">
+                  <p class="text-xs font-medium text-slate-500">No one has logged WFH for today.</p>
+                </div>
+              ` : `
+                <div class="space-y-2.5">
+                  ${wfhTodayEntries.map(entry => renderPresenceCard(entry)).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+
+          <!-- Admin Pending Approvals Queue -->
+          ${isAdmin && pendingLeaves.length > 0 ? `
+            <div class="bg-amber-50/60 rounded-3xl border border-amber-200 p-5 shadow-xs">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-bold text-amber-950 flex items-center gap-2">
+                  <i data-lucide="shield-alert" class="w-4 h-4 text-amber-600"></i>
+                  <span>Pending Approvals (${pendingLeaves.length})</span>
+                </h3>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${pendingLeaves.map(leave => renderLeaveCard(leave, true)).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- All Leave & WFH Requests History -->
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 class="text-base font-bold text-slate-900">Leave & WFH Schedule Log</h3>
+                <p class="text-xs text-slate-500">Track upcoming, active, and past team requests</p>
+              </div>
+              <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                ${['ALL', 'PENDING', 'APPROVED', 'REJECTED'].map(flt => `
+                  <button onclick="setLeaveFilter('${flt}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold transition ${state.leaveFilter === flt ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                    ${flt === 'ALL' ? 'All' : flt.charAt(0) + flt.slice(1).toLowerCase()}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            ${filteredLeaves.length === 0 ? `
+              <div class="py-10 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200">
+                <i data-lucide="inbox" class="w-8 h-8 text-slate-300 mx-auto mb-2"></i>
+                <p class="text-sm font-semibold text-slate-600">No leave or WFH records found</p>
+                <p class="text-xs text-slate-400 mt-1">Click "Apply Leave / WFH" to submit your first entry.</p>
+              </div>
+            ` : `
+              <div class="space-y-3">
+                ${filteredLeaves.map(leave => renderLeaveCard(leave, false)).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function setLeaveFilter(flt) {
+      state.leaveFilter = flt;
+      render();
+    }
+
+    function renderPresenceCard(entry) {
+      const person = state.users.find(u => u.id === entry.userId);
+      if (!person) return '';
+      const meta = LEAVE_TYPES[entry.type] || LEAVE_TYPES.PLANNED;
+      const durationBadge = entry.durationType === 'HALF_AM' ? 'Half Day (AM)' : entry.durationType === 'HALF_PM' ? 'Half Day (PM)' : `${entry.daysCount}d`;
+
+      return `
+        <div class="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-100">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-xl ${getAvatarColor(person.name)} flex items-center justify-center text-xs font-bold shrink-0">
+              ${getInitials(person.name)}
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <p class="text-sm font-bold text-slate-900 truncate">${escapeHTML(person.name)}</p>
+                ${person.accountRole === 'ADMIN' ? `<span class="text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-700">Admin</span>` : ''}
+              </div>
+              <p class="text-xs text-slate-500 truncate">${escapeHTML(person.jobTitle)} · ${escapeHTML(person.department)}</p>
+            </div>
+          </div>
+          <div class="text-right shrink-0">
+            <span class="inline-flex items-center px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${meta.badgeBg}">
+              ${meta.short} · ${durationBadge}
+            </span>
+            <p class="text-[10px] text-slate-400 mt-1">${entry.startDate === entry.endDate ? formatShortDate(entry.startDate) : `${formatShortDate(entry.startDate)} – ${formatShortDate(entry.endDate)}`}</p>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLeaveCard(leave, compactApproval) {
+      const person = state.users.find(u => u.id === leave.userId);
+      const currentUser = getCurrentUser();
+      const isAdmin = isCurrentUserAdmin();
+      const meta = LEAVE_TYPES[leave.type] || LEAVE_TYPES.PLANNED;
+
+      const statusBadge = {
+        PENDING: 'bg-amber-100 text-amber-800 border-amber-200',
+        APPROVED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+        REJECTED: 'bg-slate-200 text-slate-700 border-slate-300',
+      }[leave.status] || 'bg-slate-100 text-slate-700';
+
+      const durationText = leave.durationType === 'HALF_AM'
+        ? '0.5 day (Morning)'
+        : leave.durationType === 'HALF_PM'
+          ? '0.5 day (Afternoon)'
+          : `${leave.daysCount} day${leave.daysCount > 1 ? 's' : ''}`;
+
+      const dateRangeText = leave.startDate === leave.endDate
+        ? formatDisplayDate(leave.startDate)
+        : `${formatShortDate(leave.startDate)} – ${formatDisplayDate(leave.endDate)}`;
+
+      return `
+        <div class="p-4 rounded-2xl border ${compactApproval ? 'bg-white border-amber-200' : 'bg-slate-50/70 border-slate-200/80'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-start gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl ${getAvatarColor(person ? person.name : '?')} flex items-center justify-center text-xs font-bold shrink-0 mt-0.5">
+              ${getInitials(person ? person.name : 'Unknown')}
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-bold text-slate-900">${escapeHTML(person ? person.name : 'Removed User')}</span>
+                <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${meta.badgeBg}">${meta.label}</span>
+                <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${statusBadge}">${leave.status}</span>
+              </div>
+              <p class="text-xs font-medium text-slate-700 mt-1">
+                ${dateRangeText} <span class="text-slate-400">(${durationText})</span>
+              </p>
+              ${leave.reason ? `<p class="text-xs text-slate-500 mt-1 italic">"${escapeHTML(leave.reason)}"</p>` : ''}
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            ${isAdmin && leave.status === 'PENDING' ? `
+              <button onclick="updateLeaveStatus('${leave.id}', 'APPROVED')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 transition">
+                <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                <span>Approve</span>
+              </button>
+              <button onclick="updateLeaveStatus('${leave.id}', 'REJECTED')" class="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold flex items-center gap-1 transition">
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                <span>Decline</span>
+              </button>
+            ` : ''}
+            ${(leave.userId === currentUser.id || isAdmin) ? `
+              <button onclick="cancelOwnLeave('${leave.id}')" title="Delete Record" class="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TAB 2: MONTHLY CALENDAR VIEW
+    // =========================================================================
+    function shiftCalendarMonth(delta) {
+      state.calendarMonth = new Date(
+        state.calendarMonth.getFullYear(),
+        state.calendarMonth.getMonth() + delta,
+        1
+      );
+      render();
+    }
+
+    function selectCalendarDay(isoDate) {
+      state.selectedDateDetail = isoDate;
+      render();
+    }
+
+    function renderCalendarTab() {
+      const year = state.calendarMonth.getFullYear();
+      const month = state.calendarMonth.getMonth();
+      const monthTitle = state.calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+      const firstDayOfMonth = new Date(year, month, 1);
+      const startWeekday = (firstDayOfMonth.getDay() + 6) % 7; // Mon = 0 .. Sun = 6
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      const todayISO = toISODate(new Date());
+
+      const cells = [];
+      for (let i = 0; i < startWeekday; i++) cells.push(null);
+      for (let d = 1; d <= daysInMonth; d++) {
+        cells.push(toISODate(new Date(year, month, d)));
+      }
+
+      const selectedEntries = getApprovedEntriesForDate(state.selectedDateDetail);
+
+      return `
+        <div class="space-y-5 animate-fade-in">
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-6 shadow-xs">
+            <!-- Header -->
+            <div class="flex items-center justify-between gap-2 mb-5">
+              <div>
+                <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">${monthTitle}</h2>
+                <p class="text-xs text-slate-500">Tap any date to inspect team availability</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="shiftCalendarMonth(-1)" class="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700">
+                  <i data-lucide="chevron-left" class="w-4 h-4"></i>
+                </button>
+                <button onclick="state.calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1); state.selectedDateDetail = toISODate(new Date()); render();" class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700">
+                  Today
+                </button>
+                <button onclick="shiftCalendarMonth(1)" class="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700">
+                  <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+
+            <!-- Legend -->
+            <div class="flex flex-wrap items-center gap-3 mb-4 text-[11px] font-medium text-slate-600">
+              ${Object.values(LEAVE_TYPES).map(lt => `
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full ${lt.dot}"></span>
+                  <span>${lt.label}</span>
+                </span>
+              `).join('')}
+            </div>
+
+            <!-- Weekday Headers -->
+            <div class="grid grid-cols-7 gap-1 text-center text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+              <div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div>
+            </div>
+
+            <!-- Calendar Grid -->
+            <div class="grid grid-cols-7 gap-1 sm:gap-2">
+              ${cells.map(iso => {
+                if (!iso) return `<div class="h-16 sm:h-24 rounded-2xl bg-slate-50/40"></div>`;
+                const dayNum = Number(iso.split('-')[2]);
+                const entries = getApprovedEntriesForDate(iso);
+                const isToday = iso === todayISO;
+                const isSelected = iso === state.selectedDateDetail;
+
+                return `
+                  <button onclick="selectCalendarDay('${iso}')" class="h-16 sm:h-24 p-1.5 sm:p-2 rounded-2xl border text-left flex flex-col justify-between transition overflow-hidden ${isSelected ? 'border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-500/20' : isToday ? 'border-indigo-300 bg-white' : 'border-slate-200/70 bg-white hover:bg-slate-50'}">
+                    <div class="flex items-center justify-between w-full">
+                      <span class="text-xs font-bold ${isToday ? 'w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center' : 'text-slate-700'}">${dayNum}</span>
+                      ${entries.length > 0 ? `<span class="text-[10px] font-bold text-slate-500 sm:hidden">${entries.length}</span>` : ''}
+                    </div>
+                    <!-- Mobile dots -->
+                    <div class="flex flex-wrap gap-1 sm:hidden">
+                      ${entries.slice(0, 4).map(e => `<span class="w-2 h-2 rounded-full ${LEAVE_TYPES[e.type]?.dot || 'bg-slate-400'}"></span>`).join('')}
+                    </div>
+                    <!-- Desktop pills -->
+                    <div class="hidden sm:flex flex-col gap-1 w-full overflow-hidden">
+                      ${entries.slice(0, 2).map(e => {
+                        const u = state.users.find(usr => usr.id === e.userId);
+                        const lt = LEAVE_TYPES[e.type] || LEAVE_TYPES.PLANNED;
+                        return `<div class="truncate px-1.5 py-0.5 rounded text-[10px] font-semibold border ${lt.badgeBg}">${escapeHTML(u ? u.name.split(' ')[0] : '')} · ${lt.short}</div>`;
+                      }).join('')}
+                      ${entries.length > 2 ? `<span class="text-[10px] font-semibold text-slate-500 pl-1">+${entries.length - 2} more</span>` : ''}
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- Selected Date Detail Panel -->
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-sm font-bold text-slate-900">Availability on ${formatDisplayDate(state.selectedDateDetail)}</h3>
+              <span class="text-xs font-semibold text-slate-500">${selectedEntries.length} scheduled</span>
+            </div>
+            ${selectedEntries.length === 0 ? `
+              <p class="text-xs text-slate-500 py-4 text-center bg-slate-50 rounded-2xl">Full team available on this date.</p>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                ${selectedEntries.map(e => renderPresenceCard(e)).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TAB 3: WEEKLY TEAM GRID VIEW
+    // =========================================================================
+    function shiftWeeklyGrid(daysDelta) {
+      state.weeklyStartDate = addDays(state.weeklyStartDate, daysDelta);
+      render();
+    }
+
+    function renderWeeklyGridTab() {
+      const days = Array.from({ length: 7 }, (_, i) => addDays(state.weeklyStartDate, i));
+      const rangeLabel = `${formatShortDate(toISODate(days[0]))} – ${formatDisplayDate(toISODate(days[6]))}`;
+      const todayISO = toISODate(new Date());
+
+      return `
+        <div class="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-6 shadow-xs animate-fade-in">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+            <div>
+              <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Weekly Team Availability Grid</h2>
+              <p class="text-xs text-slate-500">${rangeLabel}</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button onclick="shiftWeeklyGrid(-7)" class="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700">
+                <i data-lucide="chevron-left" class="w-4 h-4"></i>
+              </button>
+              <button onclick="state.weeklyStartDate = getStartOfWeek(new Date()); render();" class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700">
+                This Week
+              </button>
+              <button onclick="shiftWeeklyGrid(7)" class="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700">
+                <i data-lucide="chevron-right" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+            <table class="w-full min-w-[680px] border-collapse">
+              <thead>
+                <tr class="border-b border-slate-200">
+                  <th class="text-left py-3 pr-3 text-xs font-bold uppercase tracking-wider text-slate-500 w-52">Team Member</th>
+                  ${days.map(d => {
+                    const iso = toISODate(d);
+                    const isToday = iso === todayISO;
+                    const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
+                    const dayNum = d.getDate();
+                    return `
+                      <th class="py-2.5 px-1.5 text-center ${isToday ? 'bg-indigo-50/70 rounded-t-xl' : ''}">
+                        <div class="text-[11px] font-semibold ${isToday ? 'text-indigo-600' : 'text-slate-400'}">${dayName}</div>
+                        <div class="text-xs font-extrabold ${isToday ? 'text-indigo-700' : 'text-slate-800'}">${dayNum}</div>
+                      </th>
+                    `;
+                  }).join('')}
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${state.users.map(member => `
+                  <tr>
+                    <td class="py-3 pr-3">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-xl ${getAvatarColor(member.name)} flex items-center justify-center text-[11px] font-bold shrink-0">
+                          ${getInitials(member.name)}
+                        </div>
+                        <div class="min-w-0">
+                          <p class="text-xs font-bold text-slate-900 truncate">${escapeHTML(member.name)}</p>
+                          <p class="text-[11px] text-slate-400 truncate">${escapeHTML(member.department)}</p>
+                        </div>
+                      </div>
+                    </td>
+                    ${days.map(d => {
+                      const iso = toISODate(d);
+                      const isWeekend = d.getDay() === 0 || d.getDay() === 6;
+                      const entry = getUserStatusOnDate(member.id, iso);
+                      if (entry) {
+                        const lt = LEAVE_TYPES[entry.type] || LEAVE_TYPES.PLANNED;
+                        return `
+                          <td class="p-1.5 text-center">
+                            <div class="py-1.5 px-1 rounded-xl border text-[11px] font-bold ${lt.badgeBg}">
+                              ${lt.short}
+                            </div>
+                          </td>
+                        `;
+                      }
+                      return `
+                        <td class="p-1.5 text-center">
+                          <div class="py-1.5 px-1 rounded-xl text-[11px] font-medium ${isWeekend ? 'bg-slate-50 text-slate-300' : 'bg-emerald-50/60 text-emerald-700'}">
+                            ${isWeekend ? '—' : 'In'}
+                          </div>
+                        </td>
+                      `;
+                    }).join('')}
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TAB 4: TEAM DIRECTORY & ADMIN ROLE MANAGEMENT
+    // =========================================================================
+    function renderTeamTab() {
+      const isAdmin = isCurrentUserAdmin();
+      const adminCount = state.users.filter(u => u.accountRole === 'ADMIN').length;
+      const empCount = state.users.filter(u => u.accountRole === 'EMPLOYEE').length;
+
+      return `
+        <div class="space-y-5 animate-fade-in">
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">${isAdmin ? 'Team & Role Management' : 'Team Directory'}</h2>
+                <p class="text-xs text-slate-500 mt-0.5">${state.users.length} total members · ${adminCount} Admin${adminCount !== 1 ? 's' : ''}, ${empCount} Employee${empCount !== 1 ? 's' : ''}</p>
+              </div>
+              ${isAdmin ? `
+                <button onclick="openUserFormModal()" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-xs transition">
+                  <i data-lucide="user-plus" class="w-4 h-4"></i>
+                  <span>Add Admin / Employee</span>
+                </button>
+              ` : ''}
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-6">
+              ${state.users.map(member => {
+                const isSelf = member.id === state.currentUserId;
+                const memberIsAdmin = member.accountRole === 'ADMIN';
+                return `
+                  <div class="p-4 rounded-2xl border border-slate-200/80 bg-slate-50/60 flex items-start justify-between gap-3">
+                    <div class="flex items-start gap-3 min-w-0">
+                      <div class="w-11 h-11 rounded-2xl ${getAvatarColor(member.name)} flex items-center justify-center text-sm font-bold shrink-0">
+                        ${getInitials(member.name)}
+                      </div>
+                      <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <h3 class="text-sm font-bold text-slate-900 truncate">${escapeHTML(member.name)}</h3>
+                          ${isSelf ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">You</span>` : ''}
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${memberIsAdmin ? 'bg-indigo-100 text-indigo-700' : 'bg-emerald-100 text-emerald-700'}">
+                            ${memberIsAdmin ? 'Admin' : 'Employee'}
+                          </span>
+                        </div>
+                        <p class="text-xs font-medium text-slate-700 mt-0.5">${escapeHTML(member.jobTitle)} · ${escapeHTML(member.department)}</p>
+                        <p class="text-xs text-slate-400 mt-0.5 truncate">${escapeHTML(member.username)}</p>
+                      </div>
+                    </div>
+
+                    ${isAdmin ? `
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button onclick="openUserFormModal('${member.id}')" title="Edit User" class="p-2 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition">
+                          <i data-lucide="pencil" class="w-4 h-4"></i>
+                        </button>
+                        ${!isSelf ? `
+                          <button onclick="confirmDeleteUser('${member.id}')" title="Delete User" class="p-2 rounded-xl text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                          </button>
+                        ` : ''}
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TAB 5: SELF-PROFILE & PASSWORD SETTINGS (ALL USERS & ADMINS)
+    // =========================================================================
+    function renderProfileTab() {
+      const user = getCurrentUser();
+      if (!user) return '';
+
+      return `
+        <div class="max-w-xl mx-auto animate-fade-in">
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-7 shadow-xs">
+            <div class="flex items-center gap-4 pb-5 border-b border-slate-100">
+              <div class="w-14 h-14 rounded-2xl ${getAvatarColor(user.name)} flex items-center justify-center text-lg font-extrabold shrink-0">
+                ${getInitials(user.name)}
+              </div>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h2 class="text-lg font-extrabold text-slate-900">${escapeHTML(user.name)}</h2>
+                  <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${user.accountRole === 'ADMIN' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-700'}">
+                    ${user.accountRole}
+                  </span>
+                </div>
+                <p class="text-xs text-slate-500 mt-0.5">Manage your personal details and login credentials</p>
+              </div>
+            </div>
+
+            <form onsubmit="handleSelfProfileUpdate(event)" class="mt-5 space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                  <input type="text" name="name" required value="${escapeHTML(user.name)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Email or Username</label>
+                  <input type="text" name="username" required value="${escapeHTML(user.username)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Role / Job Title</label>
+                  <input type="text" name="jobTitle" required value="${escapeHTML(user.jobTitle)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Department</label>
+                  <input type="text" name="department" required value="${escapeHTML(user.department)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Change Password (optional)</label>
+                <input type="password" name="newPassword" minlength="6" placeholder="Leave blank to keep current password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+
+              <div class="pt-2 flex justify-end">
+                <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-xs transition">
+                  Save Profile Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TAB 6: ADMIN WORKSPACE SETTINGS & JSON BACKUP / RESTORE
+    // =========================================================================
+    function renderSettingsTab() {
+      return `
+        <div class="max-w-2xl mx-auto space-y-5 animate-fade-in">
+          <!-- Workspace & Approval Rules -->
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs">
+            <h2 class="text-lg font-extrabold text-slate-900">Workspace & Approval Settings</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Configure organization branding and leave workflow automation</p>
+
+            <form onsubmit="handleWorkspaceSettingsSave(event)" class="mt-5 space-y-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Organization / Workspace Name</label>
+                <input type="text" name="orgName" required value="${escapeHTML(state.settings.orgName)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+
+              <div class="space-y-2.5 pt-1">
+                <label class="flex items-start gap-3 p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 cursor-pointer">
+                  <input type="checkbox" name="autoApproveWfh" ${state.settings.autoApproveWfh ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500" />
+                  <div>
+                    <span class="block text-xs font-bold text-slate-900">Auto-approve Work From Home (WFH) requests</span>
+                    <span class="block text-[11px] text-slate-500 mt-0.5">Immediately publishes WFH entries to the team availability dashboard without manual admin sign-off.</span>
+                  </div>
+                </label>
+
+                <label class="flex items-start gap-3 p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 cursor-pointer">
+                  <input type="checkbox" name="autoApproveLeaves" ${state.settings.autoApproveLeaves ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500" />
+                  <div>
+                    <span class="block text-xs font-bold text-slate-900">Auto-approve Planned, Sick & Casual Leaves</span>
+                    <span class="block text-[11px] text-slate-500 mt-0.5">When disabled, employee leave requests queue for Admin approval.</span>
+                  </div>
+                </label>
+              </div>
+
+              <div class="pt-2 flex justify-end">
+                <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition">
+                  Save Settings
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Production Data Backup & Restore -->
+          <div class="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs">
+            <div class="flex items-start gap-3">
+              <div class="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                <i data-lucide="database-backup" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="text-base font-extrabold text-slate-900">Data Backup & Migration (JSON)</h3>
+                <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  All user accounts, leaves, notifications, and settings are persisted in browser storage. Export a JSON snapshot to back up your workspace or migrate data across devices.
+                </p>
+              </div>
+            </div>
+
+            <div class="mt-5 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <button type="button" onclick="exportBackupJSON()" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 transition">
+                <i data-lucide="download" class="w-4 h-4"></i>
+                <span>Export Workspace JSON</span>
+              </button>
+
+              <label class="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition">
+                <i data-lucide="upload" class="w-4 h-4"></i>
+                <span>Import / Restore JSON</span>
+                <input type="file" accept="application/json,.json" onchange="handleImportBackupJSON(event)" class="hidden" />
+              </label>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // ROOT RENDER LOOP
+    // =========================================================================
+    function render() {
+      const appRoot = document.getElementById('app');
+      if (!appRoot) return;
+
+      if (state.users.length === 0) {
+        appRoot.innerHTML = renderOnboardingScreen();
+      } else if (!getCurrentUser()) {
+        appRoot.innerHTML = renderLoginScreen();
+      } else {
+        appRoot.innerHTML = renderMainShell();
+      }
+
+      if (window.lucide) {
+        lucide.createIcons();
+      }
+    }
+
+    // Boot Application
+    window.addEventListener('DOMContentLoaded', () => {
+      loadFromStorage();
+      render();
+    });
+  </script>
+</body>
+</html>
